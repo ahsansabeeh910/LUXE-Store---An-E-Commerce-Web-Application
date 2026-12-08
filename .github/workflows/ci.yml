@@ -1,0 +1,63 @@
+name: LUXE Store CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Backend Typecheck, Build & PostgreSQL Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: luxe_store
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/luxe_store?schema=public
+      JWT_ACCESS_SECRET: ci_access_secret_key_minimum_32_characters_long
+      JWT_REFRESH_SECRET: ci_refresh_secret_key_minimum_32_characters_long
+      RAZORPAY_KEY_ID: rzp_test_luxeStoreDemo01
+      RAZORPAY_KEY_SECRET: ci_razorpay_hmac_verification_secret_key
+      RAZORPAY_WEBHOOK_SECRET: ci_razorpay_webhook_verification_secret_key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm --prefix server ci
+      - run: npm --prefix server run prisma:generate
+      - run: npm --prefix server run db:migrate
+      - run: npm --prefix server run db:seed
+      - run: npm --prefix server run typecheck
+      - run: npm --prefix server run build
+      - run: npm --prefix server test
+
+  frontend:
+    name: Frontend Typecheck, Tests & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm --prefix client ci
+      - run: npm --prefix client run typecheck
+      - run: npm --prefix client test
+      - run: npm --prefix client run build
