@@ -1,7 +1,12 @@
 {
-  "installCommand": "npm --prefix client install",
-  "buildCommand": "npm --prefix client run build",
+  "installCommand": "npm --prefix client install && npm --prefix server install",
+  "buildCommand": "npm --prefix server run prisma:generate && npm --prefix server run build && npm --prefix server prune --omit=dev && npm --prefix client run build",
   "outputDirectory": "client/dist",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "{server/dist/**,server/node_modules/**,server/prisma/schema.prisma}"
+    }
+  },
   "headers": [
     {
       "source": "/assets/(.*)",
@@ -18,7 +23,11 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|images/|favicon\\.svg|robots\\.txt|sitemap\\.xml).*)",
+      "source": "/api/(.*)",
+      "destination": "/api"
+    },
+    {
+      "source": "/((?!api/|assets/|images/|favicon\\.svg|robots\\.txt|sitemap\\.xml).*)",
       "destination": "/index.html"
     }
   ]

@@ -67,9 +67,14 @@ async function rawRequest<T>(path: string, init: RequestInit = {}, retryOn401 = 
   const json = await response.json().catch(() => null);
 
   if (!response.ok) {
+    const fallbackMessage =
+      response.status === 405
+        ? 'API backend is not reachable at this URL. Start the Express server locally or set DATABASE_URL / VITE_API_URL in your hosting environment.'
+        : `Request failed with status ${response.status}`;
+
     throw new ApiError(
       response.status,
-      json?.error?.message || `Request failed with status ${response.status}`,
+      json?.error?.message || fallbackMessage,
       json?.error?.code || 'REQUEST_FAILED',
       json?.error?.details
     );

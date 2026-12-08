@@ -1,11 +1,53 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { Eye, EyeOff } from 'lucide-react';
 import { authApi } from '../api/endpoints';
 import { useAuthStore } from '../store/useAuthStore';
 import { useUiStore } from '../store/useUiStore';
 import { Button } from '../components/ui/Button';
 import { SeoHead } from '../components/ui/SeoHead';
+
+function PasswordInput({
+  id,
+  value,
+  onChange,
+  placeholder,
+  minLength,
+  required = true
+}: {
+  id?: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  minLength?: number;
+  required?: boolean;
+}) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div className="relative">
+      <input
+        id={id}
+        type={visible ? 'text' : 'password'}
+        required={required}
+        minLength={minLength}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="w-full border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 pr-11 text-sm focus:border-[var(--accent)] focus:outline-none"
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? 'Hide password' : 'Show password'}
+        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--muted)] hover:text-[var(--accent)] transition-colors"
+      >
+        {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+      </button>
+    </div>
+  );
+}
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -81,14 +123,7 @@ export function LoginPage() {
                 Forgot?
               </Link>
             </div>
-            <input
-              id="login-password"
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
-            />
+            <PasswordInput id="login-password" value={password} onChange={setPassword} />
           </div>
 
           <Button type="submit" size="lg" className="w-full" disabled={loading}>
@@ -213,14 +248,12 @@ export function RegisterPage() {
             className="w-full border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
           />
           <div>
-            <input
-              type="password"
-              required
+            <PasswordInput
+              id="register-password"
               minLength={8}
               placeholder="Password (8+ chars, uppercase, lowercase, number)"
               value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              className="w-full border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+              onChange={(val) => setForm({ ...form, password: val })}
             />
           </div>
 
@@ -326,14 +359,12 @@ export function ResetPasswordPage() {
         <h1 className="font-serif-display text-3xl">Set New Password</h1>
         {error && <p className="mt-3 text-xs text-[var(--danger)]">{error}</p>}
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-          <input
-            type="password"
-            required
+          <PasswordInput
+            id="reset-password"
             minLength={8}
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={setPassword}
             placeholder="New password (8+ chars, uppercase & number)"
-            className="w-full border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
           />
           <Button type="submit" size="lg" className="w-full" disabled={loading || !token}>
             {loading ? 'Updating...' : 'Update Password'}
