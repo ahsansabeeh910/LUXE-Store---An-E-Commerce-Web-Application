@@ -36,20 +36,43 @@ export function createApp() {
     })
   );
 
-  // Strict CORS
-  const allowedOrigins = env.CLIENT_URL.split(',').map((o) => o.trim());
-  app.use(
+  // Strict CORS (auto-allows same-origin Vercel deployments & normalizes trailing slashes)
+  const allowedOrigins = new Set(
+    [
+      ...env.CLIENT_URL.split(','),
+      process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+      process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : '',
+      process.env.VERCEL_PROJECT_PRODUCTION_URL
+        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+        : ''
+    ]
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+
+  app.use((req, res, next) => {
+    const host = req.headers.host;
+    const sameOriginHttps = host ? `https://${host}` : '';
+    const sameOriginHttp = host ? `http://${host}` : '';
+
     cors({
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes(origin) || env.NODE_ENV !== 'production') {
+        const normalized = origin ? origin.replace(/\/+$/, '') : '';
+        if (
+          !origin ||
+          allowedOrigins.has(normalized) ||
+          normalized === sameOriginHttps ||
+          normalized === sameOriginHttp ||
+          env.NODE_ENV !== 'production'
+        ) {
           callback(null, true);
         } else {
           callback(new Error('Origin not permitted by CORS policy'));
         }
       },
       credentials: true
-    })
-  );
+    })(req, res, next);
+  });
 
   app.use(compression());
   app.use(cookieParser());
@@ -96,11 +119,14 @@ export function createApp() {
         database: 'connected',
         timestamp: new Date().toISOString()
       });
-    } catch {
+    } catch (err) {
+      const e = err as { name?: string; code?: string };
+      console.error('[HEALTH CHECK ERROR]', err);
       res.status(503).json({
         success: false,
         status: 'degraded',
         database: 'disconnected',
+        reason: e?.code || e?.name || 'DB_CONNECTION_ERROR',
         timestamp: new Date().toISOString()
       });
     }
