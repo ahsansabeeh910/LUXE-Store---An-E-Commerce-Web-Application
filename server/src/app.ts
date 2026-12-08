@@ -5,7 +5,7 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import swaggerUi from 'swagger-ui-express';
-import { env } from './config/env.js';
+import { env, missingDeploymentEnvVars } from './config/env.js';
 import { prisma } from './config/prisma.js';
 import { swaggerSpec } from './config/swagger.js';
 import { apiLimiter } from './middleware/rateLimit.middleware.js';
@@ -70,6 +70,21 @@ export function createApp() {
   }
 
   app.use('/api', apiLimiter);
+
+  // Guard if deployed to Vercel before required secrets are configured
+  app.use('/api', (_req, res, next) => {
+    if (missingDeploymentEnvVars.length > 0) {
+      res.status(503).json({
+        success: false,
+        error: {
+          code: 'BACKEND_ENV_MISSING',
+          message: `Missing required environment variables: ${missingDeploymentEnvVars.join(', ')}. Configure them in Vercel Project Settings -> Environment Variables and redeploy.`
+        }
+      });
+      return;
+    }
+    next();
+  });
 
   // Health Check
   app.get('/api/health', async (_req, res) => {

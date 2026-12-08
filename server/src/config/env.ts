@@ -3,13 +3,21 @@ import { z } from 'zod';
 
 dotenv.config();
 
+const isVercel = process.env.VERCEL === '1';
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(5000),
   CLIENT_URL: z.string().default('http://localhost:5173'),
-  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
-  JWT_ACCESS_SECRET: z.string().min(16, 'JWT_ACCESS_SECRET must be at least 16 characters'),
-  JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 characters'),
+  DATABASE_URL: isVercel
+    ? z.string().optional().default('')
+    : z.string().min(1, 'DATABASE_URL is required'),
+  JWT_ACCESS_SECRET: isVercel
+    ? z.string().optional().default('')
+    : z.string().min(16, 'JWT_ACCESS_SECRET must be at least 16 characters'),
+  JWT_REFRESH_SECRET: isVercel
+    ? z.string().optional().default('')
+    : z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 characters'),
   JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
   COOKIE_SECURE: z
@@ -38,3 +46,8 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+export const missingDeploymentEnvVars: string[] = [];
+if (!env.DATABASE_URL) missingDeploymentEnvVars.push('DATABASE_URL');
+if (env.JWT_ACCESS_SECRET.length < 16) missingDeploymentEnvVars.push('JWT_ACCESS_SECRET');
+if (env.JWT_REFRESH_SECRET.length < 16) missingDeploymentEnvVars.push('JWT_REFRESH_SECRET');
