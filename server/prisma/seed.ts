@@ -414,6 +414,7 @@ const PRODUCTS: SeedProduct[] = [
 async function main() {
   console.log('[SEED] Starting LUXE Store PostgreSQL seed...');
 
+  console.log('[SEED] 1/4 Upserting roles, users, and addresses...');
   // 1. Roles
   const [customerRole, adminRole, staffRole] = await Promise.all([
     prisma.role.upsert({
@@ -434,48 +435,50 @@ async function main() {
   ]);
   void staffRole;
 
-  // 2. Demo Admin & Customer Users
-  const adminPasswordHash = await bcrypt.hash('Admin@Luxe2026!', 12);
-  const customerPasswordHash = await bcrypt.hash('Luxe@2026!', 12);
+  // 2. Demo Admin & Customer Users (parallel bcrypt + parallel upsert)
+  const [adminPasswordHash, customerPasswordHash] = await Promise.all([
+    bcrypt.hash('Admin@Luxe2026!', 12),
+    bcrypt.hash('Luxe@2026!', 12)
+  ]);
 
-  const adminUser = await prisma.user.upsert({
-    where: { email: 'admin@luxestore.com' },
-    update: {},
-    create: {
-      email: 'admin@luxestore.com',
-      passwordHash: adminPasswordHash,
-      firstName: 'Sabeeh',
-      lastName: 'Ahsan',
-      phone: '+91 98100 00001',
-      roleId: adminRole.id
-    }
-  });
-
-  const customerUser = await prisma.user.upsert({
-    where: { email: 'arjun@luxestore.com' },
-    update: {},
-    create: {
-      email: 'arjun@luxestore.com',
-      passwordHash: customerPasswordHash,
-      firstName: 'Arjun',
-      lastName: 'Mehta',
-      phone: '+91 98200 11223',
-      roleId: customerRole.id
-    }
-  });
-
-  const secondCustomer = await prisma.user.upsert({
-    where: { email: 'ananya@luxestore.com' },
-    update: {},
-    create: {
-      email: 'ananya@luxestore.com',
-      passwordHash: customerPasswordHash,
-      firstName: 'Ananya',
-      lastName: 'Kapoor',
-      phone: '+91 98200 44556',
-      roleId: customerRole.id
-    }
-  });
+  const [adminUser, customerUser, secondCustomer] = await Promise.all([
+    prisma.user.upsert({
+      where: { email: 'admin@luxestore.com' },
+      update: {},
+      create: {
+        email: 'admin@luxestore.com',
+        passwordHash: adminPasswordHash,
+        firstName: 'Sabeeh',
+        lastName: 'Ahsan',
+        phone: '+91 98100 00001',
+        roleId: adminRole.id
+      }
+    }),
+    prisma.user.upsert({
+      where: { email: 'arjun@luxestore.com' },
+      update: {},
+      create: {
+        email: 'arjun@luxestore.com',
+        passwordHash: customerPasswordHash,
+        firstName: 'Arjun',
+        lastName: 'Mehta',
+        phone: '+91 98200 11223',
+        roleId: customerRole.id
+      }
+    }),
+    prisma.user.upsert({
+      where: { email: 'ananya@luxestore.com' },
+      update: {},
+      create: {
+        email: 'ananya@luxestore.com',
+        passwordHash: customerPasswordHash,
+        firstName: 'Ananya',
+        lastName: 'Kapoor',
+        phone: '+91 98200 44556',
+        roleId: customerRole.id
+      }
+    })
+  ]);
 
   // 3. Addresses for demo customer
   const existingAddresses = await prisma.address.count({ where: { userId: customerUser.id } });
@@ -511,128 +514,135 @@ async function main() {
     });
   }
 
-  // 4. Categories
-  const categoryMap = new Map<string, string>();
-  for (const cat of CATEGORIES) {
-    const record = await prisma.category.upsert({
-      where: { slug: cat.slug },
-      update: {
-        name: cat.name,
-        description: cat.description,
-        imageUrl: cat.imageUrl,
-        displayOrder: cat.displayOrder
-      },
-      create: cat
-    });
-    categoryMap.set(cat.slug, record.id);
+  console.log('[SEED] 2/4 Upserting categories...');
+  // 4. Categories (parallel)
+  const categoryRecords = await Promise.all(
+    CATEGORIES.map((cat) =>
+      prisma.category.upsert({
+        where: { slug: cat.slug },
+        update: {
+          name: cat.name,
+          description: cat.description,
+          imageUrl: cat.imageUrl,
+          displayOrder: cat.displayOrder
+        },
+        create: cat
+      })
+    )
+  );
+  const categoryMap = new Map<string, string>(categoryRecords.map((c) => [c.slug, c.id]));
+
+  console.log('[SEED] 3/4 Upserting 12 products, variants, and inventory (batched)...');
+  // 5. Products, Images, Variants & Inventory (batched to avoid remote RTT latency)
+  const productRecords = await Promise.all(
+    PRODUCTS.map((item) => {
+      const categoryId = categoryMap.get(item.categorySlug)!;
+      return prisma.product.upsert({
+        where: { slug: item.slug },
+        update: {
+          name: item.name,
+          brand: item.brand,
+          shortDescription: item.shortDescription,
+          description: item.description,
+          price: item.price,
+          compareAtPrice: item.compareAtPrice ?? null,
+          badge: item.badge ?? null,
+          isFeatured: item.isFeatured,
+          isTrending: item.isTrending,
+          categoryId
+        },
+        create: {
+          name: item.name,
+          slug: item.slug,
+          brand: item.brand,
+          skuPrefix: item.skuPrefix,
+          shortDescription: item.shortDescription,
+          description: item.description,
+          price: item.price,
+          compareAtPrice: item.compareAtPrice ?? null,
+          badge: item.badge ?? null,
+          isFeatured: item.isFeatured,
+          isTrending: item.isTrending,
+          categoryId
+        }
+      });
+    })
+  );
+
+  const productBySlug = new Map(productRecords.map((p) => [p.slug, p]));
+
+  // Batch insert images for products that have none yet
+  const existingImages = await prisma.productImage.findMany({ select: { productId: true }, distinct: ['productId'] });
+  const productsWithImages = new Set(existingImages.map((i) => i.productId));
+  const imagesToCreate = PRODUCTS.flatMap((item) => {
+    const product = productBySlug.get(item.slug)!;
+    if (productsWithImages.has(product.id)) return [];
+    return item.images.map((img, idx) => ({
+      productId: product.id,
+      url: img.url,
+      altText: img.altText,
+      sortOrder: idx,
+      isPrimary: idx === 0
+    }));
+  });
+  if (imagesToCreate.length > 0) {
+    await prisma.productImage.createMany({ data: imagesToCreate });
   }
 
-  // 5. Products, Images, Variants & Inventory
-  const seededProducts: { id: string; slug: string; firstVariantId: string; price: number; name: string; brand: string; imageUrl: string; sku: string; size: string; color: string }[] = [];
-
-  for (const item of PRODUCTS) {
-    const categoryId = categoryMap.get(item.categorySlug)!;
-    const product = await prisma.product.upsert({
-      where: { slug: item.slug },
-      update: {
-        name: item.name,
-        brand: item.brand,
-        shortDescription: item.shortDescription,
-        description: item.description,
-        price: item.price,
-        compareAtPrice: item.compareAtPrice ?? null,
-        badge: item.badge ?? null,
-        isFeatured: item.isFeatured,
-        isTrending: item.isTrending,
-        categoryId
-      },
-      create: {
-        name: item.name,
-        slug: item.slug,
-        brand: item.brand,
-        skuPrefix: item.skuPrefix,
-        shortDescription: item.shortDescription,
-        description: item.description,
-        price: item.price,
-        compareAtPrice: item.compareAtPrice ?? null,
-        badge: item.badge ?? null,
-        isFeatured: item.isFeatured,
-        isTrending: item.isTrending,
-        categoryId
-      }
-    });
-
-    const imageCount = await prisma.productImage.count({ where: { productId: product.id } });
-    if (imageCount === 0) {
-      await prisma.productImage.createMany({
-        data: item.images.map((img, idx) => ({
-          productId: product.id,
-          url: img.url,
-          altText: img.altText,
-          sortOrder: idx,
-          isPrimary: idx === 0
-        }))
-      });
-    }
-
-    let firstVariantId = '';
-    let firstSku = '';
-    let firstSize = '';
-    let firstColor = '';
-
-    for (const size of item.sizes) {
-      for (const color of item.colors) {
+  // Batch insert all variants in 1 query
+  const variantsToCreate = PRODUCTS.flatMap((item) => {
+    const product = productBySlug.get(item.slug)!;
+    return item.sizes.flatMap((size) =>
+      item.colors.map((color) => {
         const cleanSize = size.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
         const cleanColor = color.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4);
-        const sku = `${item.skuPrefix}-${cleanSize}-${cleanColor}`;
+        return {
+          productId: product.id,
+          sku: `${item.skuPrefix}-${cleanSize}-${cleanColor}`,
+          size,
+          color,
+          colorHex: COLOR_HEX[color] ?? '#C9A96E'
+        };
+      })
+    );
+  });
+  await prisma.productVariant.createMany({ data: variantsToCreate, skipDuplicates: true });
 
-        const variant = await prisma.productVariant.upsert({
-          where: { sku },
-          update: {
-            colorHex: COLOR_HEX[color] ?? '#C9A96E'
-          },
-          create: {
-            productId: product.id,
-            sku,
-            size,
-            color,
-            colorHex: COLOR_HEX[color] ?? '#C9A96E'
-          }
-        });
+  // Fetch all variants and batch insert missing inventory rows in 1 query
+  const allVariants = await prisma.productVariant.findMany({
+    orderBy: { createdAt: 'asc' }
+  });
+  const stockByProductId = new Map(
+    PRODUCTS.map((item) => [productBySlug.get(item.slug)!.id, item.stockPerVariant])
+  );
+  await prisma.inventory.createMany({
+    data: allVariants.map((v) => ({
+      variantId: v.id,
+      quantity: stockByProductId.get(v.productId) ?? 10,
+      reserved: 0,
+      lowStockThreshold: 5
+    })),
+    skipDuplicates: true
+  });
 
-        await prisma.inventory.upsert({
-          where: { variantId: variant.id },
-          update: {},
-          create: {
-            variantId: variant.id,
-            quantity: item.stockPerVariant,
-            reserved: 0,
-            lowStockThreshold: 5
-          }
-        });
-
-        if (!firstVariantId) {
-          firstVariantId = variant.id;
-          firstSku = variant.sku;
-          firstSize = variant.size;
-          firstColor = variant.color;
-        }
-      }
-    }
-
-    seededProducts.push({
+  const seededProducts = PRODUCTS.map((item) => {
+    const product = productBySlug.get(item.slug)!;
+    const firstVar = allVariants.find((v) => v.productId === product.id)!;
+    return {
       id: product.id,
       slug: product.slug,
-      firstVariantId,
+      firstVariantId: firstVar.id,
       price: item.price,
       name: item.name,
       brand: item.brand,
       imageUrl: item.images[0].url,
-      sku: firstSku,
-      size: firstSize,
-      color: firstColor
-    });
-  }
+      sku: firstVar.sku,
+      size: firstVar.size,
+      color: firstVar.color
+    };
+  });
+
+  console.log('[SEED] 4/4 Upserting coupons, reviews, and sample orders...');
 
   // 6. Coupons
   const nextYear = new Date();
@@ -745,41 +755,46 @@ async function main() {
     }
   ];
 
-  for (const rev of sampleReviews) {
-    const prod = seededProducts.find((p) => p.slug === rev.slug);
-    if (!prod) continue;
-    await prisma.review.upsert({
-      where: {
-        productId_userId: { productId: prod.id, userId: rev.userId }
-      },
-      update: {},
-      create: {
-        productId: prod.id,
-        userId: rev.userId,
-        rating: rev.rating,
-        title: rev.title,
-        comment: rev.comment,
-        isVerifiedPurchase: rev.isVerifiedPurchase,
-        isApproved: true
-      }
-    });
-  }
+  await prisma.review.createMany({
+    data: sampleReviews.flatMap((rev) => {
+      const prod = seededProducts.find((p) => p.slug === rev.slug);
+      if (!prod) return [];
+      return [
+        {
+          productId: prod.id,
+          userId: rev.userId,
+          rating: rev.rating,
+          title: rev.title,
+          comment: rev.comment,
+          isVerifiedPurchase: rev.isVerifiedPurchase,
+          isApproved: true
+        }
+      ];
+    }),
+    skipDuplicates: true
+  });
 
-  // Sync product ratingAvg & reviewCount from actual Review table
-  for (const prod of seededProducts) {
-    const agg = await prisma.review.aggregate({
-      where: { productId: prod.id, isApproved: true },
-      _avg: { rating: true },
-      _count: { id: true }
-    });
-    await prisma.product.update({
-      where: { id: prod.id },
-      data: {
-        ratingAvg: agg._avg.rating ? Number(agg._avg.rating.toFixed(2)) : 4.7,
-        reviewCount: agg._count.id
-      }
-    });
-  }
+  // Sync product ratingAvg & reviewCount in parallel
+  const reviewAggs = await prisma.review.groupBy({
+    by: ['productId'],
+    where: { isApproved: true },
+    _avg: { rating: true },
+    _count: { id: true }
+  });
+  const aggByProduct = new Map(reviewAggs.map((a) => [a.productId, a]));
+
+  await Promise.all(
+    seededProducts.map((prod) => {
+      const agg = aggByProduct.get(prod.id);
+      return prisma.product.update({
+        where: { id: prod.id },
+        data: {
+          ratingAvg: agg?._avg.rating ? Number(agg._avg.rating.toFixed(2)) : 4.7,
+          reviewCount: agg?._count.id ?? 0
+        }
+      });
+    })
+  );
 
   // 8. Seed historical orders for genuine analytics in Admin Dashboard & Order History
   const existingOrders = await prisma.order.count();
@@ -821,63 +836,68 @@ async function main() {
       }
     ];
 
-    for (const spec of historicalSpecs) {
-      const subtotal = spec.items.reduce((sum, p) => sum + p.price, 0);
-      const shippingAmount = subtotal >= 500 ? 0 : 99;
-      const taxAmount = Number((subtotal * 0.18).toFixed(2));
-      const totalAmount = Number((subtotal + shippingAmount + taxAmount).toFixed(2));
-      const createdAt = new Date(now - spec.daysAgo * dayMs);
+    await Promise.all(
+      historicalSpecs.map((spec) => {
+        const subtotal = spec.items.reduce((sum, p) => sum + p.price, 0);
+        const shippingAmount = subtotal >= 500 ? 0 : 99;
+        const taxAmount = Number((subtotal * 0.18).toFixed(2));
+        const totalAmount = Number((subtotal + shippingAmount + taxAmount).toFixed(2));
+        const createdAt = new Date(now - spec.daysAgo * dayMs);
 
-      await prisma.order.create({
-        data: {
-          orderNumber: spec.orderNumber,
-          userId: spec.userId,
-          status: spec.status,
-          paymentStatus: spec.paymentStatus,
-          subtotal,
-          discountAmount: 0,
-          taxAmount,
-          shippingAmount,
-          totalAmount,
-          trackingNumber: spec.status === OrderStatus.SHIPPED || spec.status === OrderStatus.DELIVERED ? `BLUEDART-${spec.orderNumber}` : null,
-          shippingAddress: {
-            fullName: spec.userId === customerUser.id ? 'Arjun Mehta' : 'Ananya Kapoor',
-            phone: '+91 98200 11223',
-            line1: '14B Altamount Road, Cumballa Hill',
-            city: 'Mumbai',
-            state: 'Maharashtra',
-            postalCode: '400026',
-            country: 'India'
-          },
-          createdAt,
-          items: {
-            create: spec.items.map((p) => ({
-              productId: p.id,
-              variantId: p.firstVariantId,
-              productName: p.name,
-              brand: p.brand,
-              sku: p.sku,
-              size: p.size,
-              color: p.color,
-              imageUrl: p.imageUrl,
-              unitPrice: p.price,
-              quantity: 1,
-              lineTotal: p.price
-            }))
-          },
-          payments: {
-            create: {
-              provider: PaymentProvider.RAZORPAY,
-              providerOrderId: `order_${spec.orderNumber.replace(/-/g, '')}`,
-              providerPaymentId: `pay_${spec.orderNumber.replace(/-/g, '')}`,
-              amount: totalAmount,
-              currency: 'INR',
-              status: PaymentAttemptStatus.CAPTURED
+        return prisma.order.create({
+          data: {
+            orderNumber: spec.orderNumber,
+            userId: spec.userId,
+            status: spec.status,
+            paymentStatus: spec.paymentStatus,
+            subtotal,
+            discountAmount: 0,
+            taxAmount,
+            shippingAmount,
+            totalAmount,
+            trackingNumber:
+              spec.status === OrderStatus.SHIPPED || spec.status === OrderStatus.DELIVERED
+                ? `BLUEDART-${spec.orderNumber}`
+                : null,
+            shippingAddress: {
+              fullName: spec.userId === customerUser.id ? 'Arjun Mehta' : 'Ananya Kapoor',
+              phone: '+91 98200 11223',
+              line1: '14B Altamount Road, Cumballa Hill',
+              city: 'Mumbai',
+              state: 'Maharashtra',
+              postalCode: '400026',
+              country: 'India'
+            },
+            createdAt,
+            items: {
+              create: spec.items.map((p) => ({
+                productId: p.id,
+                variantId: p.firstVariantId,
+                productName: p.name,
+                brand: p.brand,
+                sku: p.sku,
+                size: p.size,
+                color: p.color,
+                imageUrl: p.imageUrl,
+                unitPrice: p.price,
+                quantity: 1,
+                lineTotal: p.price
+              }))
+            },
+            payments: {
+              create: {
+                provider: PaymentProvider.RAZORPAY,
+                providerOrderId: `order_${spec.orderNumber.replace(/-/g, '')}`,
+                providerPaymentId: `pay_${spec.orderNumber.replace(/-/g, '')}`,
+                amount: totalAmount,
+                currency: 'INR',
+                status: PaymentAttemptStatus.CAPTURED
+              }
             }
           }
-        }
-      });
-    }
+        });
+      })
+    );
   }
 
   console.log(`[SEED] Complete! Admin: ${adminUser.email} | Customer: ${customerUser.email} | Products: ${seededProducts.length}`);
