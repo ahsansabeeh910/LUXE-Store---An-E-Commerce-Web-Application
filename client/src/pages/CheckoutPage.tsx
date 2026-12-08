@@ -10,6 +10,31 @@ import { Button } from '../components/ui/Button';
 import { SeoHead } from '../components/ui/SeoHead';
 import type { Order } from '../types';
 
+interface RazorpaySuccessResponse {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayWindow extends Window {
+  Razorpay?: new (options: Record<string, unknown>) => { open: () => void };
+}
+
+function loadRazorpayCheckoutScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if ((window as RazorpayWindow).Razorpay) {
+      resolve(true);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
 export default function CheckoutPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -155,16 +180,60 @@ export default function CheckoutPage() {
 
       if (paymentMethod === 'RAZORPAY') {
         const paymentOrder = await paymentsApi.createOrder(order.id, `order-${order.id}`);
-        // In test sandbox mode (without live Razorpay keys), execute cryptographic HMAC verification via backend sandbox endpoint
-        if (paymentOrder.mode === 'test-sandbox') {
+
+        if (paymentOrder.mode === 'live-razorpay' && paymentOrder.keyId) {
+          const loaded = await loadRazorpayCheckoutScript();
+          const RazorpayCtor = (window as RazorpayWindow).Razorpay;
+          if (!loaded || !RazorpayCtor) {
+            throw new Error('Could not load Razorpay Checkout SDK. Please try again.');
+          }
+
+          await new Promise<void>((resolve, reject) => {
+            const rzp = new RazorpayCtor({
+              key: paymentOrder.keyId,
+              amount: paymentOrder.amount,
+              currency: paymentOrder.currency,
+              name: 'LUXE Store',
+              description: `Order ${paymentOrder.orderNumber}`,
+              order_id: paymentOrder.razorpayOrderId,
+              prefill: {
+                name: `${user.firstName} ${user.lastName}`,
+                email: user.email,
+                contact: user.phone || ''
+              },
+              theme: { color: '#c9a96e' },
+              handler: async (response: RazorpaySuccessResponse) => {
+                try {
+                  const verified = (await paymentsApi.verify({
+                    orderId: order.id,
+                    razorpayOrderId: response.razorpay_order_id,
+                    razorpayPaymentId: response.razorpay_payment_id,
+                    razorpaySignature: response.razorpay_signature
+                  })) as { paymentStatus: Order['paymentStatus']; orderStatus: Order['status'] };
+                  setCompletedOrder({
+                    ...order,
+                    paymentStatus: verified.paymentStatus,
+                    status: verified.orderStatus
+                  });
+                  resolve();
+                } catch (verifyErr) {
+                  reject(verifyErr);
+                }
+              },
+              modal: {
+                ondismiss: () => reject(new Error('Payment popup closed before completion'))
+              }
+            });
+            rzp.open();
+          });
+        } else {
+          // Built-in demo sandbox mode (when no real Razorpay API keys are configured yet)
           const verified = await paymentsApi.sandboxAuthorize(order.id, paymentOrder.razorpayOrderId);
           setCompletedOrder({
             ...order,
             paymentStatus: verified.paymentStatus as Order['paymentStatus'],
             status: verified.orderStatus as Order['status']
           });
-        } else {
-          setCompletedOrder(order);
         }
       } else {
         setCompletedOrder(order);

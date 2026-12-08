@@ -3,8 +3,11 @@ import { z } from 'zod';
 import { authenticate } from '../middleware/auth.middleware.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { paymentService } from '../services/payment.service.js';
-import { isLiveRazorpayConfigured, signTestRazorpayPayment } from '../config/razorpay.js';
-import { env } from '../config/env.js';
+import {
+  isLiveRazorpayConfigured,
+  isProductionRazorpayKey,
+  signTestRazorpayPayment
+} from '../config/razorpay.js';
 
 const router = Router();
 
@@ -55,7 +58,7 @@ router.post(
   }
 );
 
-// Sandbox test-mode helper ONLY when running without live Razorpay keys in non-production
+// Sandbox test-mode helper — active ONLY when using demo/sandbox mode (strictly disabled for real Razorpay keys)
 router.post(
   '/sandbox-authorize',
   authenticate,
@@ -67,12 +70,12 @@ router.post(
   }),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      if (isLiveRazorpayConfigured || env.NODE_ENV === 'production') {
+      if (isLiveRazorpayConfigured || isProductionRazorpayKey) {
         res.status(403).json({
           success: false,
           error: {
             code: 'SANDBOX_DISABLED',
-            message: 'Sandbox authorization is disabled in live payment mode'
+            message: 'Sandbox authorization is disabled when real Razorpay keys are configured'
           }
         });
         return;

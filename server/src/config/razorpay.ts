@@ -6,6 +6,12 @@ export const isLiveRazorpayConfigured =
   Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) &&
   !env.RAZORPAY_KEY_ID.startsWith('rzp_test_luxeStoreDemo');
 
+export const isProductionRazorpayKey = env.RAZORPAY_KEY_ID.startsWith('rzp_live_');
+
+function getEffectiveSigningSecret(): string {
+  return env.RAZORPAY_KEY_SECRET || env.JWT_ACCESS_SECRET;
+}
+
 let razorpayClient: Razorpay | null = null;
 
 export function getRazorpayClient(): Razorpay | null {
@@ -24,7 +30,7 @@ export function verifyRazorpayPaymentSignature(params: {
   razorpayPaymentId: string;
   razorpaySignature: string;
 }): boolean {
-  const secret = env.RAZORPAY_KEY_SECRET;
+  const secret = getEffectiveSigningSecret();
   if (!secret || !params.razorpaySignature) return false;
 
   const expected = crypto
@@ -39,7 +45,7 @@ export function verifyRazorpayPaymentSignature(params: {
 }
 
 export function verifyRazorpayWebhookSignature(rawBody: string | Buffer, signature: string | undefined): boolean {
-  const secret = env.RAZORPAY_WEBHOOK_SECRET || env.RAZORPAY_KEY_SECRET;
+  const secret = env.RAZORPAY_WEBHOOK_SECRET || getEffectiveSigningSecret();
   if (!secret || !signature) return false;
 
   const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
@@ -51,7 +57,7 @@ export function verifyRazorpayWebhookSignature(rawBody: string | Buffer, signatu
 
 export function signTestRazorpayPayment(razorpayOrderId: string, razorpayPaymentId: string): string {
   return crypto
-    .createHmac('sha256', env.RAZORPAY_KEY_SECRET)
+    .createHmac('sha256', getEffectiveSigningSecret())
     .update(`${razorpayOrderId}|${razorpayPaymentId}`)
     .digest('hex');
 }
