@@ -3,7 +3,7 @@
   "buildCommand": "npm --prefix server run prisma:generate && npm --prefix server run build && npm --prefix client run build",
   "outputDirectory": "client/dist",
   "functions": {
-    "api/[...path].mjs": {
+    "api/index.mjs": {
       "includeFiles": "server/node_modules/.prisma/client/**"
     }
   },
@@ -22,6 +22,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.mjs?__path=$1"
+    },
     {
       "source": "/((?!api/|assets/|images/|favicon\\.svg|robots\\.txt|sitemap\\.xml).*)",
       "destination": "/index.html"
